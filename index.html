@@ -634,7 +634,7 @@ html.ui-force-desktop .overlay{padding:20px!important;align-items:center!importa
 <script>
 // App version — bump on every deploy. Open copies of the app compare this against the live page and offer an
 // "Update now" bar when it differs, so nobody keeps running an old version (and its old bugs) for days.
-const APP_VERSION="2026-12-01.3";
+const APP_VERSION="2026-12-01.4";
 // ══ SUPABASE SETUP — paste your real values here ══
 const SUPABASE_URL = "https://mtbrpfylkdpcvijhmcgg.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im10YnJwZnlsa2RwY3ZpamhtY2dnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU1ODY2MTUsImV4cCI6MjEwMTE2MjYxNX0.9GK0PmyJcbTuzwhPhDeA8SG_PcSLYNqUmiSgm6YXJCg";
@@ -4729,7 +4729,7 @@ function assessForm(_,pid){
   <div class="field"><label>General advice / precautions</label><textarea id="ca_adv" rows="2" oninput="window._aForm.advice=this.value"></textarea></div>
   <div class="field"><label>Medication (Rx) — one per line</label><textarea id="ca_rx" rows="2"></textarea></div>
  </div>
- <div class="modal-f"><span id="aAutoMsg" class="muted" style="margin-right:auto;font-size:12px">Auto-saves as you type</span><button class="btn sec" onclick="closeModal()">Close</button><button class="btn" onclick="saveAssess()">Save Assessment</button></div>`,true);
+ <div class="modal-f"><span id="aAutoMsg" class="muted" style="margin-right:auto;font-size:12px">Auto-saves as you type</span><button class="btn sec" onclick="closeModal()" title="Closes the form. What you typed is already auto-saved as a draft.">Close (keeps draft)</button><button class="btn" onclick="saveAssess()">✓ Finish &amp; save</button></div>`,true);
  window._caMode="template";
  window._chl=[];
  setTimeout(()=>{
@@ -4798,11 +4798,26 @@ md.addEventListener("change",()=>{if(window._aForm)_aDirty=true;});
 md.addEventListener("click",e=>{if(window._aForm&&e.target.closest&&e.target.closest(".modal-b"))_aDirty=true;});
 setInterval(assessAutoSave,4000);
 
+// Which key parts of a digital assessment are still empty? (a paper-scan assessment is never "incomplete")
+function assessMissingParts(a){
+  if(!a||a.mode==="upload")return [];
+  const miss=[];
+  if(!String(a.dx||"").trim())miss.push("Diagnosis");
+  const rom=Object.values(a.rom||{}).some(r=>Object.values(r||{}).some(m=>m&&(m.active||m.passive)));
+  const mmt=Object.values(a.mmt||{}).some(r=>Object.entries(r||{}).some(([k,g])=>!k.endsWith("_note")&&g!=null));
+  const tst=Object.values(a.tests||{}).some(r=>Object.values(r||{}).some(v=>v==="+"||v==="-"));
+  if(!(rom||mmt||tst))miss.push("Range of motion / muscle testing / special tests");
+  const plan=["stg","ltg","freq","advice"].some(k=>String(a[k]||"").trim())||["exercises","modalities","home"].some(k=>(a[k]||[]).length);
+  if(!plan)miss.push("Treatment plan (goals, modalities, exercises or advice)");
+  return miss;
+}
 function saveAssess(){
   if(!DB.assessments)DB.assessments=[];
   const a=window._aForm;if(!a)return;
   assessCollectForm(a);
   if(!a.pid){alert("Select a patient.");return;}
+  const _miss=assessMissingParts(a);
+  if(_miss.length&&!confirm("These parts of the assessment are still EMPTY:\n\n• "+_miss.join("\n• ")+"\n\nPress OK to finish and save it as it is (you can reopen it later with ✏ Edit).\nPress Cancel to go back and keep filling it in."))return;
   const wasDraft=!!a.draft;delete a.draft;
   const idx=DB.assessments.findIndex(x=>x.id===a.id);
   const isEdit=idx>-1&&!wasDraft;
@@ -5012,6 +5027,7 @@ function assessDocHTML(id){
     ${c.assessFilePath?`<div style="margin-top:14px"><img id="assessScanImg" data-path="${c.assessFilePath.replace(/"/g,"&quot;")}" alt="Loading scan…" style="width:40%;min-width:260px;max-width:100%;max-height:520px;object-fit:contain;border-radius:10px;border:1px solid var(--line);background:#f8fafc;display:block"></div>`:''}
   </div>
 
+  ${(()=>{const m=assessMissingParts(c);return m.length?`<div style="margin:0 0 14px;padding:11px 14px;background:#fffbeb;border:1px solid #fcd34d;border-radius:10px;font-size:13px;color:#92400e;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span>⚠️ <b>This assessment is incomplete.</b> Still empty: ${m.join("; ")}.</span><button class="btn sm" style="margin-left:auto" onclick="assessEdit('${id}')">✏ Continue filling</button></div>`:"";})()}
   ${sRows?`<div class="adoc-sec">
     <div class="adoc-sec-h"><div class="adoc-sec-ico adoc-ico-s">💬</div><span class="adoc-sec-title">S · Subjective</span><span class="adoc-sec-tag">Patient reported</span></div>
     <div class="adoc-body">${sRows}</div>
@@ -5514,7 +5530,7 @@ function assessEdit(id){
   <div class="field"><label>General advice / precautions</label><textarea id="ca_adv" rows="2" oninput="window._aForm.advice=this.value">${escAttr(existing.advice)}</textarea></div>
   <div class="field"><label>Medication (Rx) — one per line</label><textarea id="ca_rx" rows="2">${escAttr((existing.rx||[]).join("\n"))}</textarea></div>
  </div>
- <div class="modal-f"><span id="aAutoMsg" class="muted" style="margin-right:auto;font-size:12px">Auto-saves as you type</span><button class="btn sec" onclick="closeModal()">Close</button><button class="btn" onclick="saveAssess()">Save Changes</button></div>`,true);
+ <div class="modal-f"><span id="aAutoMsg" class="muted" style="margin-right:auto;font-size:12px">Auto-saves as you type</span><button class="btn sec" onclick="closeModal()" title="Closes the form. What you typed is already auto-saved as a draft.">Close (keeps draft)</button><button class="btn" onclick="saveAssess()">✓ Finish &amp; save changes</button></div>`,true);
  window._caMode=existing.mode||"template";
  window._chl=JSON.parse(JSON.stringify(existing.homeLinks||[]));
  setTimeout(()=>{
