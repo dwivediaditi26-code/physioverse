@@ -27,6 +27,11 @@ input,select,textarea{font-family:inherit;font-size:14px;color:var(--ink);backgr
 .nav button:hover{background:rgba(255,255,255,.06);color:#fff}
 .nav button.active{background:var(--brand);color:#fff;font-weight:600}
 .nav .ico{width:19px;text-align:center;font-size:15px}
+#syncPill{position:fixed;left:14px;bottom:14px;z-index:9000;padding:6px 12px;border-radius:20px;font-size:12px;font-weight:600;background:#fff;color:#475569;border:1px solid #cbd5e1;box-shadow:0 2px 8px rgba(0,0,0,.12);cursor:default;max-width:calc(100vw - 28px)}
+#syncPill.ok{color:#15803d;border-color:#bbf7d0;opacity:.85}
+#syncPill.bad{background:#dc2626;color:#fff;border-color:#b91c1c;cursor:pointer;animation:syncpulse 1.6s infinite}
+@keyframes syncpulse{50%{box-shadow:0 0 0 6px rgba(220,38,38,.25)}}
+@media(max-width:640px){#syncPill{bottom:78px}}
 .side-foot{padding:12px 18px;border-top:1px solid rgba(255,255,255,.08);font-size:11px;color:#7d93a0;flex-shrink:0}
 .side-foot b{color:#cdd7df}
 .main{margin-left:236px;flex:1;min-width:0}
@@ -600,7 +605,7 @@ html.ui-force-desktop .overlay{padding:20px!important;align-items:center!importa
       <button data-v="audit"><span class="ico">📋</span> Audit Log</button>
       <button data-v="help"><span class="ico">❓</span> How to use</button>
     </nav>
-    <div class="side-foot" id="sideFoot"><button id="recBackupSide" class="btn sm" style="display:none;width:100%;margin-bottom:8px" onclick="exportFullBackup()">💾 Full backup</button></div>
+    <div class="side-foot" id="sideFoot"><div style="font-size:10.5px;opacity:.6;margin-bottom:6px" id="appVer"></div><button id="recBackupSide" class="btn sm" style="display:none;width:100%;margin-bottom:8px" onclick="exportFullBackup()">💾 Full backup</button></div>
   </aside>
   <div class="main">
     <div class="apphead">
@@ -623,9 +628,13 @@ html.ui-force-desktop .overlay{padding:20px!important;align-items:center!importa
   </div>
 </div>
 <div class="backdrop" id="backdrop" onclick="toggleNav(false)"></div>
+<div id="syncPill" onclick="showSyncDetails()" style="display:none"></div>
 <div id="toast"></div>
 <div class="overlay" id="overlay"><div class="modal" id="modal"></div></div>
 <script>
+// App version — bump on every deploy. Open copies of the app compare this against the live page and offer an
+// "Update now" bar when it differs, so nobody keeps running an old version (and its old bugs) for days.
+const APP_VERSION="2026-12-01.3";
 // ══ SUPABASE SETUP — paste your real values here ══
 const SUPABASE_URL = "https://mtbrpfylkdpcvijhmcgg.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im10YnJwZnlsa2RwY3ZpamhtY2dnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU1ODY2MTUsImV4cCI6MjEwMTE2MjYxNX0.9GK0PmyJcbTuzwhPhDeA8SG_PcSLYNqUmiSgm6YXJCg";
@@ -1015,11 +1024,25 @@ async function sbLoadData(){
  }
 }
 let _sbSaving=false,_sbQueued=false,_lastIdbSnap=0,_saveSeq=0,_syncedSeq=0;
+// ── Save-status pill: always shows whether the latest changes have reached Supabase, and WHY not if they have not ──
+let _syncErrText="";
+function setSyncState(st,msg){
+ const el=document.getElementById("syncPill");if(!el)return;
+ el.style.display="block";
+ if(st==="saved"){_syncErrText="";el.className="ok";el.textContent="☁️ Saved "+nowTime();}
+ else if(st==="saving"){el.className="";el.textContent="⏳ Saving…";}
+ else{_syncErrText=msg||"unknown error";el.className="bad";el.textContent="⚠️ NOT SAVED to server yet — tap for details";}
+}
+function showSyncDetails(){
+ if(!_syncErrText)return;
+ alert("Your latest changes are kept on this screen but have NOT reached the server yet.\n\nReason: "+_syncErrText+"\n\nThe app keeps retrying every few seconds. Please do NOT close or refresh this page. If it stays red, check the internet connection, or sign out and sign in again (screenshot this message and send it to support).");
+}
 async function sbSaveData(){
  if(!DB||!sb)return true;
  if(_sbSaving){_sbQueued=true;return true;}
  _sbSaving=true;
  const _seqAtStart=_saveSeq;
+ setSyncState("saving");
  let ok=false,err=null,merged=false;
  try{
   for(let attempt=0;attempt<4&&!ok;attempt++){
@@ -1043,8 +1066,15 @@ async function sbSaveData(){
   if(!ok&&!err)err={message:"could not merge with changes from another device"};
  }catch(e){err=e;}
  _sbSaving=false;
- if(ok)_syncedSeq=Math.max(_syncedSeq,_seqAtStart);
- if(!ok){toast("⚠️ Sync failed — check your connection. Retrying…",4000);setTimeout(sbSaveData,3000);return false;}
+ if(ok){_syncedSeq=Math.max(_syncedSeq,_seqAtStart);if(!_sbQueued)setSyncState(_saveSeq>_syncedSeq?"saving":"saved");}
+ if(!ok){
+  const why=String((err&&(err.message||err.error_description||err.code))||err||"unknown error");
+  setSyncState("failed",why);
+  toast("⚠️ Not saved to the server yet: "+why+" — retrying…",6000);
+  // An expired login is the classic cause of "it just stops saving" — try to renew it before the retry.
+  if(/jwt|token|expired|unauthor|not authenticated|401|refresh/i.test(why)){try{await sb.auth.refreshSession();}catch(e){}}
+  setTimeout(sbSaveData,3000);return false;
+ }
  if(merged){_pendingDB=null;if(!(ov&&ov.classList.contains('show'))){render();renderActiveBar();}toast("ℹ️ Combined your changes with ones saved from another device",3500);}
  // Local safety-net snapshot (IndexedDB, this browser only) — throttled to once per 5 minutes
  // so a burst of rapid edits doesn't spam it; still gives a very recent fallback if Supabase
@@ -1056,7 +1086,33 @@ async function sbSaveData(){
 // If the browser tab is closed/refreshed while a change has not reached Supabase yet (or an assessment form
 // has un-auto-saved typing), ask first instead of silently losing it.
 window.addEventListener("beforeunload",e=>{if(sb&&DB&&(_saveSeq>_syncedSeq||(window._aForm&&_aDirty))){e.preventDefault();e.returnValue="";}});
-function save(){_pendingDB=null;_pendingTS=null;_saveSeq++;sbSaveData();return true;} // local DB is the newest state: drop any queued remote copy so closeModal() can't overwrite the edit just made
+// ── "New version available" bar ──
+let _updShown=false;
+async function checkForUpdate(){
+ if(_updShown)return;
+ try{
+  const r=await fetch(location.origin+location.pathname+"?_v="+Date.now(),{cache:"no-store"});
+  if(!r.ok)return;
+  const m=(await r.text()).match(/const APP_VERSION="([^"]+)"/);
+  if(m&&m[1]!==APP_VERSION){
+   _updShown=true;
+   const b=document.createElement("div");b.id="updateBar";
+   b.style.cssText="position:fixed;top:0;left:0;right:0;z-index:10000;background:#1d4ed8;color:#fff;padding:10px 14px;font-size:13.5px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;box-shadow:0 2px 10px rgba(0,0,0,.3)";
+   b.innerHTML='<span>🔄 A new version of PhysioVerse is available — it includes fixes.</span><button id="updateNow" style="background:#fff;color:#1d4ed8;border:0;border-radius:8px;padding:6px 14px;font-weight:700;cursor:pointer">Update now</button><span style="opacity:.8;font-size:12px">Anything you are typing is saved first.</span>';
+   document.body.appendChild(b);
+   document.getElementById("updateNow").onclick=async function(){
+    this.textContent="Saving…";
+    try{if(window._aForm&&document.getElementById("ca_pid"))assessAutoSave();}catch(e){}
+    for(let i=0;i<20&&_saveSeq>_syncedSeq;i++)await new Promise(r=>setTimeout(r,300)); // wait (max ~6s) for pending saves to reach Supabase
+    location.reload();
+   };
+  }
+ }catch(e){/* offline — try again later */}
+}
+setInterval(checkForUpdate,5*60*1000);
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)checkForUpdate();});
+setTimeout(()=>{const v=document.getElementById("appVer");if(v)v.textContent="Version "+APP_VERSION;},0);
+function save(){_pendingDB=null;_pendingTS=null;_saveSeq++;setSyncState("saving");sbSaveData();return true;} // local DB is the newest state: drop any queued remote copy so closeModal() can't overwrite the edit just made
 // Genuine blank start for client handoff — every patient, appointment, assessment, treatment
 // plan, package, invoice, expense, and reminder is wiped, not just swapped for different
 // sample data. Only a single empty branch record is kept (code elsewhere assumes at least
