@@ -1014,11 +1014,12 @@ async function sbLoadData(){
   await sbSaveData();
  }
 }
-let _sbSaving=false,_sbQueued=false,_lastIdbSnap=0,_saveSeq=0;
+let _sbSaving=false,_sbQueued=false,_lastIdbSnap=0,_saveSeq=0,_syncedSeq=0;
 async function sbSaveData(){
  if(!DB||!sb)return true;
  if(_sbSaving){_sbQueued=true;return true;}
  _sbSaving=true;
+ const _seqAtStart=_saveSeq;
  let ok=false,err=null,merged=false;
  try{
   for(let attempt=0;attempt<4&&!ok;attempt++){
@@ -1042,6 +1043,7 @@ async function sbSaveData(){
   if(!ok&&!err)err={message:"could not merge with changes from another device"};
  }catch(e){err=e;}
  _sbSaving=false;
+ if(ok)_syncedSeq=Math.max(_syncedSeq,_seqAtStart);
  if(!ok){toast("⚠️ Sync failed — check your connection. Retrying…",4000);setTimeout(sbSaveData,3000);return false;}
  if(merged){_pendingDB=null;if(!(ov&&ov.classList.contains('show'))){render();renderActiveBar();}toast("ℹ️ Combined your changes with ones saved from another device",3500);}
  // Local safety-net snapshot (IndexedDB, this browser only) — throttled to once per 5 minutes
@@ -1051,6 +1053,9 @@ async function sbSaveData(){
  if(_sbQueued){_sbQueued=false;sbSaveData();}
  return true;
 }
+// If the browser tab is closed/refreshed while a change has not reached Supabase yet (or an assessment form
+// has un-auto-saved typing), ask first instead of silently losing it.
+window.addEventListener("beforeunload",e=>{if(sb&&DB&&(_saveSeq>_syncedSeq||(window._aForm&&_aDirty))){e.preventDefault();e.returnValue="";}});
 function save(){_pendingDB=null;_pendingTS=null;_saveSeq++;sbSaveData();return true;} // local DB is the newest state: drop any queued remote copy so closeModal() can't overwrite the edit just made
 // Genuine blank start for client handoff — every patient, appointment, assessment, treatment
 // plan, package, invoice, expense, and reminder is wiped, not just swapped for different
@@ -1510,8 +1515,14 @@ function endAllSessions(){
 function openConsole(pid){const t=DB.plans.find(x=>x.pid===pid);if(!t){if(confirm(pById(pid).name+" has no active treatment plan. Create one now?")){closeModal();go("treatment");setTimeout(planForm,40);}return;}sessionForm(t.id);}
 const ov=document.getElementById("overlay"),md=document.getElementById("modal");
 function openModal(html,wide){_pvOpen=null;md.className="modal"+(wide?" wide":"");md.innerHTML=html;ov.classList.add("show");}
-function closeModal(){_pvOpen=null;ov.classList.remove("show");if(_pendingDB){adoptRemote(_pendingDB,_pendingTS);_pendingDB=null;_pendingTS=null;render();renderActiveBar();}}
-ov.addEventListener("click",e=>{if(e.target===ov)closeModal();});
+function closeModal(){if(window._aForm&&document.getElementById("ca_pid"))assessAutoSave();window._aForm=null;_pvOpen=null;ov.classList.remove("show");if(_pendingDB){adoptRemote(_pendingDB,_pendingTS);_pendingDB=null;_pendingTS=null;render();renderActiveBar();}}
+// Close on a click on the dark backdrop only if the press STARTED there too. Otherwise selecting text inside
+// a field and releasing the mouse outside the popup counted as a "click outside" and silently threw away a
+// half-filled form (e.g. a long assessment).
+let _ovDown=false;
+ov.addEventListener("mousedown",e=>{_ovDown=(e.target===ov);});
+ov.addEventListener("touchstart",e=>{_ovDown=(e.target===ov);},{passive:true});
+ov.addEventListener("click",e=>{if(e.target===ov&&_ovDown)closeModal();_ovDown=false;});
 
 const views={};
 
@@ -4398,7 +4409,7 @@ views.assessment=()=>{
   const all=(DB.assessments||[]).filter(c=>{const p=pById(c.pid);return p&&inBranch(p);}).filter(c=>!MYTHER||c.therapist===MYTHER).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
   const filtered=all.filter(c=>{const p=pById(c.pid);if(!p)return false;const txt=((p.name||"")+" "+(c.dx||"")+" "+(c.therapist||"")).toLowerCase();return (!_assessQ||txt.includes(_assessQ))&&(!_assessTher||c.therapist===_assessTher);});
   const isFiltering=!!(_assessQ||_assessTher);
-  const rowHTML=c=>{const p=pById(c.pid);return `<tr class="clk" onclick="assessView('${c.id}')"><td>${fmtDate(c.date)}</td><td><div class="pcell"><div class="avatar">${initials(p.name)}</div><div class="nm">${p.name}</div></div></td><td>${c.dx||'—'}</td><td>${c.therapist}</td><td style="text-align:right"><button class="btn sm sec" onclick="event.stopPropagation();printRx('${c.id}','assessment')">🖨 Rx</button></td></tr>`;};
+  const rowHTML=c=>{const p=pById(c.pid);return `<tr class="clk" onclick="assessView('${c.id}')"><td>${fmtDate(c.date)}</td><td><div class="pcell"><div class="avatar">${initials(p.name)}</div><div class="nm">${p.name}</div></div></td><td>${c.dx||'—'}${c.draft?' <span class="tag amber" title="Auto-saved — Save was not pressed">Draft</span>':''}</td><td>${c.therapist}</td><td style="text-align:right"><button class="btn sm sec" onclick="event.stopPropagation();printRx('${c.id}','assessment')">🖨 Rx</button></td></tr>`;};
   let bodyHTML;
   if(isFiltering){
     const pg2=filtered.slice(_assessPage*PG,(_assessPage+1)*PG);
@@ -4604,7 +4615,7 @@ function assessForm(_,pid){
     regions:[],regionSides:{},obs:{},palp:{},neuro:{},rom:{},mmt:{},tests:{},func:[],funcOther:"",
     romRegions:[],mmtRegions:[],testRegions:[],
     assessment:"",posture:"",gait:"",swelling:"",neuroNote:"",dx:"",problem:"",stg:"",ltg:"",freq:"",advice:"",rx:[]};
-  window._aForm=freshA;
+  window._aForm=freshA;_aDirty=false;
   openModal(`<div class="modal-h"><h3>New Assessment</h3><button class="x" onclick="closeModal()">×</button></div>
  <div class="modal-b">
   <div class="field"><label>Patient</label><select id="ca_pid" onchange="window._aForm.pid=this.value">${DB.patients.map(p=>`<option value="${p.id}" ${pid===p.id?'selected':''}>${p.name}</option>`).join("")}</select></div>
@@ -4662,7 +4673,7 @@ function assessForm(_,pid){
   <div class="field"><label>General advice / precautions</label><textarea id="ca_adv" rows="2" oninput="window._aForm.advice=this.value"></textarea></div>
   <div class="field"><label>Medication (Rx) — one per line</label><textarea id="ca_rx" rows="2"></textarea></div>
  </div>
- <div class="modal-f"><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn" onclick="saveAssess()">Save Assessment</button></div>`,true);
+ <div class="modal-f"><span id="aAutoMsg" class="muted" style="margin-right:auto;font-size:12px">Auto-saves as you type</span><button class="btn sec" onclick="closeModal()">Close</button><button class="btn" onclick="saveAssess()">Save Assessment</button></div>`,true);
  window._caMode="template";
  window._chl=[];
  setTimeout(()=>{
@@ -4689,10 +4700,9 @@ async function caPreview(inp){
   const r=new FileReader();r.onload=e=>{document.getElementById("ca_imgprev").innerHTML='<img src="'+e.target.result+'" style="max-width:100%;max-height:180px;border-radius:8px;border:1px solid var(--line)"><div style="margin-top:4px">📎 '+f.name+' — ✓ uploaded</div>';};r.readAsDataURL(f);
 }
 
-function saveAssess(){
-  if(!DB.assessments)DB.assessments=[];
-  const a=window._aForm;if(!a)return;
-  const gv=id=>{const el=document.getElementById(id);return el?el.value:"";}
+// Copy the values typed into the form's plain inputs/textareas onto the working record.
+function assessCollectForm(a){
+  const gv=id=>{const el=document.getElementById(id);return el?el.value:"";};
   a.pid=gv("ca_pid")||a.pid;
   a.therapist=gv("ca_ther")||a.therapist;
   a.rx=gv("ca_rx").split("\n").filter(x=>x.trim());
@@ -4702,10 +4712,46 @@ function saveAssess(){
   a.homeLinks=(window._chl||[]).filter(l=>l.name||l.link);
   a.homeFreq=gv("ca_homefreq")||a.homeFreq||"";
   if(gv("ca_sessions"))a.sessions=+gv("ca_sessions");
-  if(!a.pid){alert("Select a patient.");return;}
+}
+// ── Auto-save ──────────────────────────────────────────────────────────────────────────────
+// The assessment is written into the clinic data (and synced to Supabase) a few seconds after the last
+// change — and once more when the popup is closed by any route — so nothing typed is lost if Save is
+// never pressed. A new one is flagged "draft" until Save is pressed; it is still a normal saved record.
+let _aDirty=false;
+const _aHasContent=a=>{
+  const strs=["complaint","onset","painsite","aggr","reliev","history","posture","gait","swelling","neuroNote","dx","problem","assessment","stg","ltg","freq","advice","funcOther","homeFreq"];
+  if(strs.some(k=>a[k]&&String(a[k]).trim()))return true;
+  if(a.pain!=null&&a.pain!=="")return true;
+  if(["regions","func","romRegions","mmtRegions","testRegions","rx","modalities","exercises","home","homeLinks"].some(k=>Array.isArray(a[k])&&a[k].length))return true;
+  return !!a.assessFile;
+};
+function assessAutoSave(){
+  const a=window._aForm;
+  if(!a||!_aDirty||!document.getElementById("ca_pid"))return;
+  assessCollectForm(a);
+  if(!a.pid||!_aHasContent(a))return;
+  if(!DB.assessments)DB.assessments=[];
+  _aDirty=false;
   const idx=DB.assessments.findIndex(x=>x.id===a.id);
-  const isEdit=idx>-1;
-  if(isEdit)DB.assessments[idx]=a; else DB.assessments.push(a);
+  if(idx>-1){DB.assessments[idx]=a;save();}
+  else{a.draft=true;DB.assessments.push(a);logAudit("Assessment","New assessment (auto-saved draft)"+(a.dx?" — "+a.dx:""),(pById(a.pid)||{}).name||"");}
+  const m=document.getElementById("aAutoMsg");if(m)m.textContent="✓ Auto-saved "+nowTime();
+}
+md.addEventListener("input",()=>{if(window._aForm)_aDirty=true;});
+md.addEventListener("change",()=>{if(window._aForm)_aDirty=true;});
+md.addEventListener("click",e=>{if(window._aForm&&e.target.closest&&e.target.closest(".modal-b"))_aDirty=true;});
+setInterval(assessAutoSave,4000);
+
+function saveAssess(){
+  if(!DB.assessments)DB.assessments=[];
+  const a=window._aForm;if(!a)return;
+  assessCollectForm(a);
+  if(!a.pid){alert("Select a patient.");return;}
+  const wasDraft=!!a.draft;delete a.draft;
+  const idx=DB.assessments.findIndex(x=>x.id===a.id);
+  const isEdit=idx>-1&&!wasDraft;
+  if(idx>-1)DB.assessments[idx]=a; else DB.assessments.push(a);
+  window._aForm=null;_aDirty=false; // the popup is finished — stop auto-saving it
   const _pn=(pById(a.pid)||{}).name||'';
   logAudit("Assessment",(isEdit?"Edited assessment":"New assessment")+(a.dx?" — "+a.dx:""),_pn);
   save();closeModal();toast("✓ Assessment saved");
@@ -4716,7 +4762,6 @@ function saveAssess(){
   document.getElementById("view").innerHTML=assessDocHTML(a.id);
   loadInlineScanPreviews();
   window.scrollTo(0,0);
-  window._aForm=null;
 }
 
 // ── Full-page document renderer ──
@@ -4903,6 +4948,7 @@ function assessDocHTML(id){
       <div class="adoc-mi"><b>Patient ID</b>${patientCode(p)}</div>
       ${p.dob?`<div class="adoc-mi"><b>DOB</b>${fmtDate(p.dob)}</div>`:''}
       <div class="adoc-mi"><b>Therapist</b>${c.therapist}</div>
+      ${c.draft?`<div class="adoc-mi"><b>Status</b><span class="tag amber">Draft — auto-saved</span></div>`:''}
       ${c.mode==='upload'?`<div class="adoc-mi"><b>Mode</b><span class="tag amber">Paper scan</span></div>`:`<div class="adoc-mi"><b>Mode</b><span class="tag teal">Digital template</span></div>`}
       ${c.assessFile?`<div class="adoc-mi"><b>Attachment</b>📎 ${c.assessFile}${c.assessFilePath?` <button class="btn ghost" style="padding:2px 8px" onclick="viewAssessScan('${c.assessFilePath.replace(/'/g,"\\'")}')">👁 Open full size</button>`:''}</div>`:""}
       ${painHTML?`<div class="adoc-mi" style="margin-left:auto">${painHTML}</div>`:""}
@@ -5353,7 +5399,7 @@ async function dlDoc(pid,idx){
 function assessEdit(id){
   const c=DB.assessments.find(x=>x.id===id);if(!c)return;
   const existing=JSON.parse(JSON.stringify(c)); // deep copy
-  window._aForm=existing;
+  window._aForm=existing;_aDirty=false;
   const pid=existing.pid;
   openModal(`<div class="modal-h"><h3>Edit Assessment</h3><button class="x" onclick="closeModal()">×</button></div>
  <div class="modal-b">
@@ -5412,7 +5458,7 @@ function assessEdit(id){
   <div class="field"><label>General advice / precautions</label><textarea id="ca_adv" rows="2" oninput="window._aForm.advice=this.value">${escAttr(existing.advice)}</textarea></div>
   <div class="field"><label>Medication (Rx) — one per line</label><textarea id="ca_rx" rows="2">${escAttr((existing.rx||[]).join("\n"))}</textarea></div>
  </div>
- <div class="modal-f"><button class="btn sec" onclick="closeModal()">Cancel</button><button class="btn" onclick="saveAssess()">Save Changes</button></div>`,true);
+ <div class="modal-f"><span id="aAutoMsg" class="muted" style="margin-right:auto;font-size:12px">Auto-saves as you type</span><button class="btn sec" onclick="closeModal()">Close</button><button class="btn" onclick="saveAssess()">Save Changes</button></div>`,true);
  window._caMode=existing.mode||"template";
  window._chl=JSON.parse(JSON.stringify(existing.homeLinks||[]));
  setTimeout(()=>{
@@ -5458,7 +5504,7 @@ function renderAssessTable(){
   const all=(DB.assessments||[]).filter(c=>{const p=pById(c.pid);return p&&inBranch(p);}).filter(c=>!MYTHER||c.therapist===MYTHER).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
   const filtered=all.filter(c=>{const p=pById(c.pid);if(!p)return false;const txt=((p.name||"")+" "+(c.dx||"")+" "+(c.therapist||"")).toLowerCase();return (!_assessQ||txt.includes(_assessQ))&&(!_assessTher||c.therapist===_assessTher);});
   const pg2=filtered.slice(_assessPage*PG,(_assessPage+1)*PG);
-  const rows=pg2.map(c=>{const p=pById(c.pid);return `<tr class="clk" onclick="assessView('${c.id}')"><td>${fmtDate(c.date)}</td><td><div class="pcell"><div class="avatar">${initials(p.name)}</div><div class="nm">${p.name}</div></div></td><td>${c.dx||'—'}</td><td>${c.therapist}</td><td style="text-align:right"><button class="btn sm sec" onclick="event.stopPropagation();printRx('${c.id}','assessment')">🖨 Rx</button></td></tr>`;}).join("")||'<tr><td colspan=5 class=empty>No assessments found</td></tr>';
+  const rows=pg2.map(c=>{const p=pById(c.pid);return `<tr class="clk" onclick="assessView('${c.id}')"><td>${fmtDate(c.date)}</td><td><div class="pcell"><div class="avatar">${initials(p.name)}</div><div class="nm">${p.name}</div></div></td><td>${c.dx||'—'}${c.draft?' <span class="tag amber" title="Auto-saved — Save was not pressed">Draft</span>':''}</td><td>${c.therapist}</td><td style="text-align:right"><button class="btn sm sec" onclick="event.stopPropagation();printRx('${c.id}','assessment')">🖨 Rx</button></td></tr>`;}).join("")||'<tr><td colspan=5 class=empty>No assessments found</td></tr>';
   const tbody=document.getElementById("assessTbody");
   if(tbody){tbody.innerHTML=rows;const pgEl=document.getElementById("assessPgBar");if(pgEl)pgEl.innerHTML=pgBar(filtered.length,_assessPage,'setAssessPage');}
 }
