@@ -634,7 +634,7 @@ html.ui-force-desktop .overlay{padding:20px!important;align-items:center!importa
 <script>
 // App version — bump on every deploy. Open copies of the app compare this against the live page and offer an
 // "Update now" bar when it differs, so nobody keeps running an old version (and its old bugs) for days.
-const APP_VERSION="2026-12-01.4";
+const APP_VERSION="2026-12-17.1";
 // ══ SUPABASE SETUP — paste your real values here ══
 const SUPABASE_URL = "https://mtbrpfylkdpcvijhmcgg.supabase.co";
 const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im10YnJwZnlsa2RwY3ZpamhtY2dnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU1ODY2MTUsImV4cCI6MjEwMTE2MjYxNX0.9GK0PmyJcbTuzwhPhDeA8SG_PcSLYNqUmiSgm6YXJCg";
@@ -3658,6 +3658,7 @@ function invForm(){const svcs=(DB.billingServices||[]).slice().sort((a,b)=>a.d.l
   </div>
   ${discField("i","invCalc")}
   <div class="field"><label style="display:flex;align-items:center;gap:7px;font-weight:400"><input type="checkbox" id="i_split" onchange="splitPayToggle('i')" style="width:auto"> Split payment (e.g. part cash, part UPI)</label></div>
+  <div class="field"><label>Bill date <span class="muted" style="font-weight:400">— change it to make a bill for an earlier date</span></label><input id="i_date" type="date" value="${todayISO}" max="${todayISO}" style="max-width:200px"></div>
   <div id="i_mode_wrap"><div class="field"><label>Payment mode</label><select id="i_mode"><option>UPI</option><option>Card</option><option>Cash</option><option>Wallet</option><option>Package session</option><option>Pending</option></select></div></div>
   <div id="i_split_wrap" data-total="0" style="display:none">
    <div id="i_split_rows"></div>
@@ -3710,7 +3711,12 @@ function saveInv(){
  const subtotal=items.reduce((s,i)=>s+i.rate*i.qty,0);
  const discObj=readDisc("i");
  const gross=subtotal-(discObj?discAmtFromInputs(subtotal,discObj.type,discObj.value):0);
- let inv={id:nextInvNo(),pid,date:todayISO,time:nowTime(),items,gst:0,branch:p.branch,total:gross};
+ const billDate=(document.getElementById("i_date")||{}).value||todayISO;
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(billDate)){alert("Please pick the bill date.");return;}
+ if(billDate>todayISO){alert("The bill date can't be in the future.");return;}
+ const backdated=billDate<todayISO;
+ let inv={id:nextInvNo(),pid,date:billDate,items,gst:0,branch:p.branch,total:gross};
+ if(!backdated)inv.time=nowTime();
  if(discObj)inv.discount=discObj;
  if(isSplit){
   const parts=splitPayCollect("i");
@@ -3720,14 +3726,14 @@ function saveInv(){
   const walletPart=parts.find(r=>r.mode==="Wallet (advance)");
   if(walletPart){if((p.wallet||0)<walletPart.amount){alert("Insufficient wallet balance ("+inr(p.wallet||0)+") for the "+inr(walletPart.amount)+" wallet portion.");return;}p.wallet-=walletPart.amount;}
   inv.splitPayments=parts.map(r=>({mode:r.mode==="Corporate / Insurance"?"Corporate":r.mode,amount:r.amount}));
-  inv.status="Paid";inv.mode=inv.splitPayments.map(r=>r.mode+" "+inr(r.amount)).join(" + ");inv.paidAt=todayISO;
+  inv.status="Paid";inv.mode=inv.splitPayments.map(r=>r.mode+" "+inr(r.amount)).join(" + ");inv.paidAt=billDate;
  }
- else if(mode==="Package session"){const pk=DB.patientPkgs.find(k=>k.pid===pid&&(k.status==="Active"||k.status==="Expired")&&k.used<k.total);if(!pk){alert("No package with sessions left for this patient.");return;}pk.used++;inv.items=items.map(i=>({...i,d:i.d+" (package)",rate:0}));inv.total=0;inv.status="Paid";inv.mode="Package";inv.paidAt=todayISO;}
- else if(mode==="Wallet"){if((p.wallet||0)<gross){alert("Insufficient wallet balance ("+inr(p.wallet||0)+"). Top up first.");return;}p.wallet-=gross;inv.status="Paid";inv.mode="Wallet";inv.paidAt=todayISO;}
+ else if(mode==="Package session"){const pk=DB.patientPkgs.find(k=>k.pid===pid&&(k.status==="Active"||k.status==="Expired")&&k.used<k.total);if(!pk){alert("No package with sessions left for this patient.");return;}pk.used++;inv.items=items.map(i=>({...i,d:i.d+" (package)",rate:0}));inv.total=0;inv.status="Paid";inv.mode="Package";inv.paidAt=billDate;}
+ else if(mode==="Wallet"){if((p.wallet||0)<gross){alert("Insufficient wallet balance ("+inr(p.wallet||0)+"). Top up first.");return;}p.wallet-=gross;inv.status="Paid";inv.mode="Wallet";inv.paidAt=billDate;}
  else if(mode==="Pending"){inv.status="Pending";inv.mode="—";}
- else{inv.status="Paid";inv.mode=mode;inv.paidAt=todayISO;}
+ else{inv.status="Paid";inv.mode=mode;inv.paidAt=billDate;}
  DB.invoices.push(inv);
- logAudit("Invoice created",inr(inv.total||gross)+" via "+inv.mode+" ("+inv.id+")",p.name);
+ logAudit("Invoice created",inr(inv.total||gross)+" via "+inv.mode+" ("+inv.id+")"+(backdated?" — back-dated to "+fmtDate(billDate):""),p.name);
  save();closeModal();render();}
 
 /* EXPENSES */
